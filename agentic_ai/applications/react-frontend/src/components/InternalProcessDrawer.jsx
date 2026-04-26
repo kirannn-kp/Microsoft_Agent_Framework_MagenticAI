@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import {
   Drawer,
   Toolbar,
@@ -9,13 +9,19 @@ import {
   AccordionSummary,
   AccordionDetails,
   Chip,
+  ToggleButtonGroup,
+  ToggleButton,
+  Tooltip,
 } from '@mui/material';
 import {
   Psychology as BrainIcon,
   ExpandMore as ExpandMoreIcon,
+  TableRows as LogIcon,
+  Apartment as OfficeIcon,
 } from '@mui/icons-material';
 import { OrchestratorEvent } from './OrchestratorEvent.jsx';
 import { AgentEvent } from './AgentEvent.jsx';
+import { PixelOffice } from './PixelOffice.jsx';
 import { scrollToRef } from '../utils/helpers.jsx';
 
 /**
@@ -30,14 +36,24 @@ export const InternalProcessDrawer = ({
   open, 
   orchestratorEvents, 
   agentEvents, 
-  currentAgents 
+  currentAgents,
+  isWorkflowDone,
+  latestUserMessage 
 }) => {
   const processEndRef = useRef(null);
+  const [view, setView] = useState('office'); // 'office' | 'log'
 
-  // Auto-scroll when events change
+  // Auto-scroll when events change (log view only)
   useEffect(() => {
-    scrollToRef(processEndRef);
-  }, [orchestratorEvents, agentEvents]);
+    if (view === 'log') scrollToRef(processEndRef);
+  }, [orchestratorEvents, agentEvents, view]);
+
+  // Auto-switch to office view when agents start working
+  useEffect(() => {
+    if (currentAgents.size > 0 && view === 'log') {
+      // Don't force-switch; let user stay in log if they chose it
+    }
+  }, [currentAgents.size]);
 
   return (
     <Drawer
@@ -45,20 +61,68 @@ export const InternalProcessDrawer = ({
       anchor="left"
       open={open}
       sx={{
-        width: open ? 400 : 0,
+        width: open ? '50%' : 0,
         flexShrink: 0,
         '& .MuiDrawer-paper': {
-          width: 400,
+          width: '50%',
           boxSizing: 'border-box',
+          overflow: 'hidden',
         },
       }}
     >
       <Toolbar />
-      <Box sx={{ p: 2, overflow: 'auto', height: '100%' }}>
-        <Typography variant="h6" gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <BrainIcon color="primary" />
-          Internal Process
+      {/* Header with view toggle */}
+      <Box
+        sx={{
+          px: 2,
+          py: 1,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 1,
+          borderBottom: '1px solid',
+          borderColor: 'divider',
+          flexShrink: 0,
+        }}
+      >
+        <BrainIcon color="primary" fontSize="small" />
+        <Typography variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>
+          Agent Activity
         </Typography>
+        <ToggleButtonGroup
+          value={view}
+          exclusive
+          onChange={(_, v) => v && setView(v)}
+          size="small"
+        >
+          <Tooltip title="Pixel Office View">
+            <ToggleButton value="office" sx={{ px: 1 }}>
+              <OfficeIcon fontSize="small" />
+            </ToggleButton>
+          </Tooltip>
+          <Tooltip title="Process Log">
+            <ToggleButton value="log" sx={{ px: 1 }}>
+              <LogIcon fontSize="small" />
+            </ToggleButton>
+          </Tooltip>
+        </ToggleButtonGroup>
+      </Box>
+
+      {/* Pixel Office View */}
+      {view === 'office' && (
+        <Box sx={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', p: 1 }}>
+          <PixelOffice
+            orchestratorEvents={orchestratorEvents}
+            agentEvents={agentEvents}
+            currentAgents={currentAgents}
+            isWorkflowDone={isWorkflowDone}
+            latestUserMessage={latestUserMessage}
+          />
+        </Box>
+      )}
+
+      {/* Process Log View */}
+      {view === 'log' && (
+      <Box sx={{ p: 2, overflow: 'auto', flex: 1 }}>
         <Divider sx={{ mb: 2 }} />
 
         {/* Orchestrator Events */}
@@ -135,6 +199,7 @@ export const InternalProcessDrawer = ({
 
         <div ref={processEndRef} />
       </Box>
+      )}
     </Drawer>
   );
 };

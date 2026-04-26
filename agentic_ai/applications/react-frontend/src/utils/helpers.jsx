@@ -79,6 +79,25 @@ export const getAgentEmoji = (agentId) => {
 };
 
 /**
+ * Resolve display info (label, color, emoji) for an agent ID
+ * @param {string} agentId - The agent identifier
+ * @returns {object|null} { label, color, emoji } or null if no agentId
+ */
+export const resolveAgentDisplay = (agentId) => {
+  if (!agentId) return null;
+  const id = agentId.toLowerCase();
+  if (id.includes('crm') || id.includes('billing'))
+    return { label: 'Billing Agent', color: '#3b82f6', emoji: '💳' };
+  if (id.includes('product') || id.includes('promotion'))
+    return { label: 'Products Agent', color: '#f97316', emoji: '🎁' };
+  if (id.includes('security') || id.includes('auth'))
+    return { label: 'Security Agent', color: '#22c55e', emoji: '🔒' };
+  if (id.includes('single') || id.includes('assistant'))
+    return { label: 'Assistant', color: '#8b5cf6', emoji: '🤖' };
+  return { label: 'Agent', color: '#6b7280', emoji: '🤖' };
+};
+
+/**
  * Build authorization headers for API requests
  * @param {string} accessToken - The access token (optional)
  * @returns {object} Headers object

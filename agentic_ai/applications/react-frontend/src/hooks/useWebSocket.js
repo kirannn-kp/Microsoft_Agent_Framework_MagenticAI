@@ -16,9 +16,11 @@ export const useWebSocket = (sessionId, isAuthEnabled, accessToken, authConfigLo
   const [currentAgents, setCurrentAgents] = useState(new Set());
   const [currentTurn, setCurrentTurn] = useState(0);
   const [lastFinalAnswer, setLastFinalAnswer] = useState(null);
+  const [isWorkflowDone, setIsWorkflowDone] = useState(false);
 
   const wsManagerRef = useRef(null);
   const onChatEventRef = useRef(onChatEvent);
+  const lastActiveAgentRef = useRef(null);
 
   // Keep callback ref updated
   useEffect(() => {
@@ -44,7 +46,9 @@ export const useWebSocket = (sessionId, isAuthEnabled, accessToken, authConfigLo
         break;
 
       case 'agent_start':
+        lastActiveAgentRef.current = event.agent_id;
         setCurrentAgents((prev) => new Set([...prev, event.agent_id]));
+        setIsWorkflowDone(false);
         setAgentEvents((prev) => {
           if (prev[event.agent_id]) {
             return prev;
@@ -117,13 +121,21 @@ export const useWebSocket = (sessionId, isAuthEnabled, accessToken, authConfigLo
         });
         break;
 
+      case 'agent_result':
+        // Individual agent result → show as separate chat message
+        if (onChatEventRef.current && event.content) {
+          onChatEventRef.current({ type: 'agent_result', content: event.content, agent_id: event.agent_id });
+        }
+        break;
+
       case 'final_result':
       case 'message':
       case 'done':
       case 'error':
-        // Forward to chat event handler
+        setIsWorkflowDone(true);
+        // Forward to chat event handler, enriched with last active agent
         if (onChatEventRef.current) {
-          onChatEventRef.current(event);
+          onChatEventRef.current({ ...event, agent_id: event.agent_id || lastActiveAgentRef.current });
         }
         break;
 
@@ -187,6 +199,7 @@ export const useWebSocket = (sessionId, isAuthEnabled, accessToken, authConfigLo
     setCurrentAgents(new Set());
     setCurrentTurn(0);
     setLastFinalAnswer(null);
+    setIsWorkflowDone(false);
   };
 
   /**
@@ -202,6 +215,7 @@ export const useWebSocket = (sessionId, isAuthEnabled, accessToken, authConfigLo
     currentAgents,
     currentTurn,
     lastFinalAnswer,
+    isWorkflowDone,
     sendMessage,
     resetInternalProcess,
     incrementTurn,

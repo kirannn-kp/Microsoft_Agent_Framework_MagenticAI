@@ -423,7 +423,12 @@ class Agent(ToolCallTrackingMixin, BaseAgent):
         logger.info(f"[HANDOFF] Built context prefix with {len(context_messages)} messages for {to_domain}")
         return context_prefix
 
-    async def _classify_intent(self, user_message: str, current_domain: str | None) -> Dict[str, Any]:
+    async def _classify_intent(
+        self,
+        user_message: str,
+        current_domain: str | None,
+        exclude_domain: str | None = None,
+    ) -> Dict[str, Any]:
         """
         Use structured output with Pydantic to classify user intent and detect domain changes.
         
@@ -433,6 +438,8 @@ class Agent(ToolCallTrackingMixin, BaseAgent):
         Args:
             user_message: The user's message to classify
             current_domain: Current active domain (or None for first message)
+            exclude_domain: When set (e.g. after a refusal), the classifier MUST pick a
+                different domain than this one.
             
         Returns:
             Dictionary with keys: domain, is_domain_change, confidence, reasoning
@@ -451,6 +458,11 @@ class Agent(ToolCallTrackingMixin, BaseAgent):
             current_domain=current_domain,
             user_message=user_message
         )
+        if exclude_domain:
+            prompt += (
+                f"\n\nIMPORTANT: The {exclude_domain} specialist has just refused this request "
+                f"as outside their area. You MUST pick a domain OTHER than '{exclude_domain}'."
+            )
 
         try:
             # Use OpenAI client directly for structured output support
@@ -650,9 +662,19 @@ class Agent(ToolCallTrackingMixin, BaseAgent):
         if self._lazy_classification and self._detect_handoff_request(assistant_response):
             logger.info(f"[HANDOFF] Handoff marker detected in response, running intent classification")
             
-            # Run intent classification to determine new domain
-            intent = await self._classify_intent(prompt, target_domain)
+            # Run intent classification to determine new domain — exclude the refusing domain
+            intent = await self._classify_intent(prompt, target_domain, exclude_domain=target_domain)
             new_target_domain = intent["domain"]
+
+            # Safety net: if classifier still returned the refusing domain, force-pick another
+            if new_target_domain == target_domain:
+                fallback_choices = [d for d in DOMAINS.keys() if d != target_domain]
+                if fallback_choices:
+                    new_target_domain = random.choice(fallback_choices)
+                    logger.warning(
+                        f"[HANDOFF] Classifier returned refusing domain {target_domain}; "
+                        f"forcing fallback to {new_target_domain}"
+                    )
             
             if new_target_domain != target_domain:
                 logger.info(f"[HANDOFF] Re-routing from {target_domain} to {new_target_domain}")
@@ -682,9 +704,23 @@ class Agent(ToolCallTrackingMixin, BaseAgent):
                 new_agent = self._domain_agents[new_target_domain]
                 new_session = self._domain_sessions[new_target_domain]
                 
-                # Build context prefix
+                # Build context prefix — include the PRIOR agent's response so it's not lost
+                prior_response = ''.join(full_response)
                 context_prefix = await self._build_context_prefix(target_domain, new_target_domain)
-                actual_prompt_handoff = f"{context_prefix}\n\n{prompt}" if context_prefix else prompt
+                
+                # Prepend prior agent result to the handoff prompt so the new agent has full context
+                handoff_prompt_parts = []
+                if context_prefix:
+                    handoff_prompt_parts.append(context_prefix)
+                if prior_response:
+                    handoff_prompt_parts.append(
+                        f"[NOTE: The {DOMAINS[target_domain]['name']} already retrieved the following information:\n"
+                        f"{prior_response}\n"
+                        f"Please handle the remaining part of the user's request and provide a COMBINED final answer "
+                        f"that includes both the above information and your own findings.]"
+                    )
+                handoff_prompt_parts.append(prompt)
+                actual_prompt_handoff = "\n\n".join(handoff_prompt_parts)
                 
                 # Notify UI
                 if self._ws_manager:

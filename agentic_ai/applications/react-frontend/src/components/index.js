@@ -7,6 +7,7 @@ export { ChatMessage } from './ChatMessage.jsx';
 export { InternalProcessDrawer } from './InternalProcessDrawer.jsx';
 export { NotificationSnackbar } from './NotificationSnackbar.jsx';
 export { OrchestratorEvent } from './OrchestratorEvent.jsx';
+export { PixelOffice } from './PixelOffice.jsx';
 export { SignInPrompt } from './SignInPrompt.jsx';
 export { ErrorBoundary } from './ErrorBoundary.jsx';
 export { GlobalNotification } from './GlobalNotification.jsx';

@@ -29,7 +29,7 @@ export const useChat = () => {
    * @param {string} content - Message content
    * @returns {boolean} Whether the message was added
    */
-  const addAssistantMessage = (content) => {
+  const addAssistantMessage = (content, agentId) => {
     let wasAdded = false;
     setMessages((prev) => {
       const lastMsg = prev[prev.length - 1];
@@ -43,6 +43,7 @@ export const useChat = () => {
         {
           role: 'assistant',
           content,
+          agentId: agentId || null,
           timestamp: new Date(),
         },
       ];
@@ -76,10 +77,22 @@ export const useChat = () => {
     const { type } = event;
 
     switch (type) {
+      case 'agent_result':
+        // Individual agent result → add as separate chat message with agent badge
+        if (event.content) {
+          addAssistantMessage(event.content, event.agent_id);
+        }
+        break;
+
       case 'final_result':
       case 'message':
+        // Final synthesized answer.
+        // For agents that emit per-specialist `agent_result` events (e.g. Magentic),
+        // the answer is already in chat — addAssistantMessage will dedupe.
+        // For agents that only stream `agent_token` + `final_result` (e.g. Handoff),
+        // this is the only place the answer is delivered, so we MUST add it.
         if (event.content) {
-          addAssistantMessage(event.content);
+          addAssistantMessage(event.content, event.agent_id);
         }
         setIsProcessing(false);
         break;

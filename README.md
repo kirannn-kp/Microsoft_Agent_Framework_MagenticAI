@@ -1,6 +1,14 @@
 ![alt text](docs/media/image-1.png)
-# Microsoft AI Agentic Workshop Repository  
-  
+# Microsoft Agent Framework + Magentic AI (Customized Fork)
+
+> **Fork notice:** This repository is a personal fork of [`microsoft/OpenAIWorkshop`](https://github.com/microsoft/OpenAIWorkshop), maintained by [@kirannn-kp](https://github.com/kirannn-kp).
+> It includes custom experiments and modifications on top of the original Microsoft AI Agentic Workshop — primarily around the **Microsoft Agent Framework**, **Magentic multi-agent orchestration**, **handoff multi-domain agents**, and the **React frontend** (including a new `PixelOffice` UI component).
+> All credit for the original workshop content, architecture, and documentation goes to Microsoft and the upstream contributors.
+
+---
+
+# Microsoft AI Agentic Workshop Repository
+
 Welcome to the official repository for the Microsoft AI Agentic Workshop! This repository provides all the resources, code, and documentation you need to explore, prototype, and compare various agent-based AI solutions using Microsoft's leading AI technologies.  
   
 ---  

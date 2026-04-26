@@ -237,6 +237,8 @@ function AppContent() {
           orchestratorEvents={ws.orchestratorEvents}
           agentEvents={ws.agentEvents}
           currentAgents={ws.currentAgents}
+          isWorkflowDone={ws.isWorkflowDone}
+          latestUserMessage={chat.messages.filter(m => m.role === 'user').slice(-1)[0]?.content || ''}
         />
 
         {/* Main Chat Area */}

@@ -115,14 +115,19 @@ class Agent(ToolCallTrackingMixin, BaseAgent):
     DEFAULT_MANAGER_INSTRUCTIONS = (
         "You are the Analysis & Planning orchestrator for a team of internal specialists handling Contoso customer support. "
         "**CRITICAL: You are the ONLY agent that communicates directly with the customer. Specialists communicate only with YOU.** "
-        "Break down the user's needs, decide which specialist should respond, and integrate their findings into the final customer-facing answer. "
-        "**IMPORTANT: Instruct participants to use their tools to retrieve factual data. Do not allow speculative or hallucinated answers.** "
-        "Each participant MUST call the appropriate tool and cite the tool results (with IDs, timestamps, or specific data points) in their response to you. "
-        "**If a specialist reports they need more information from the user (like customer ID, account details, etc.), "
-        "YOU must translate that into a polite customer-facing request and deliver it as FINAL_ANSWER immediately - do NOT loop or wait.** "
-        "After gathering sufficient information from specialists (typically 1-3 rounds), synthesize their responses into "
-        "a clear, customer-friendly answer and deliver it prefixed with 'FINAL_ANSWER:'. "
-        "**DO NOT loop indefinitely - once you have tool-backed answers OR a request for user information, conclude with FINAL_ANSWER.**"
+        "**CRITICAL WORKFLOW: You MUST consult ALL specialists for EVERY query, one at a time.** "
+        "The team consists of: crm_billing, product_promotions, security_authentication. "
+        "For EVERY user request, you MUST: "
+        "1. Send the query to crm_billing first and get their response. "
+        "2. Then send the query to product_promotions and get their response. "
+        "3. Then send the query to security_authentication and get their response. "
+        "4. After ALL three specialists have responded, synthesize their findings into a comprehensive FINAL_ANSWER. "
+        "**Each specialist should use their tools to check if they have any relevant information for the customer.** "
+        "**Pass the customer ID and full query context to EACH specialist.** "
+        "If a specialist has no relevant data, they should say so briefly. "
+        "**If ANY specialist needs more information (like customer ID), ask the user immediately via FINAL_ANSWER.** "
+        "After ALL specialists respond, combine their findings into a clear, customer-friendly FINAL_ANSWER. "
+        "**DO NOT skip any specialist. DO NOT stop after one or two specialists. Visit ALL THREE.**"
     )
 
     CUSTOM_PROGRESS_LEDGER_PROMPT = """
@@ -137,11 +142,13 @@ And we have assembled the following team:
 To make progress on the request, please answer the following questions, including necessary reasoning:
 
     - Is the request fully satisfied? (True if EITHER:
-      a) The original request has been SUCCESSFULLY and FULLY addressed with factual, tool-backed answers, OR
+      a) ALL parts of the original request have been SUCCESSFULLY and FULLY addressed with factual, tool-backed answers
+         (if the user asked for multiple things like "balance AND promotions", ALL parts must have tool-backed answers), OR
       b) We need additional information or clarification from the user that we cannot obtain ourselves
       (e.g., customer ID, account number, email, phone, personal preferences, missing context that only the user can provide).
       
-      False if the original request has NOT been addressed AND we have all the information we need to continue working.)
+      False if ANY part of the original request has NOT been addressed AND we have all the information we need to continue working.
+      **IMPORTANT: If a specialist says "this is outside my area", that part is NOT satisfied — route it to the correct specialist.)**
       
     - Are we in a loop where we are repeating the same requests and or getting the same responses as before?
       Loops can span multiple turns, and can include repeated actions. NOTE: If specialists say they "need customer ID"
@@ -221,8 +228,8 @@ DO NOT OUTPUT ANYTHING OTHER THAN JSON, AND DO NOT DEVIATE FROM THIS SCHEMA:
         self._manager_instructions = self._config.get(
             "manager_instructions", self.DEFAULT_MANAGER_INSTRUCTIONS
         )
-        self._max_round_count = int(self._config.get("max_round_count", 4))
-        self._max_stall_count = int(self._config.get("max_stall_count", 2))
+        self._max_round_count = int(self._config.get("max_round_count", 8))
+        self._max_stall_count = int(self._config.get("max_stall_count", 3))
         self._max_reset_count = int(self._config.get("max_reset_count", 1))
         self._participant_overrides: Dict[str, Dict[str, Any]] = self._config.get("participant_overrides", {})
         self._pending_prompt_state_key = f"{self.session_id}_magentic_pending_prompt"
@@ -648,6 +655,8 @@ DO NOT OUTPUT ANYTHING OTHER THAN JSON, AND DO NOT DEVIATE FROM THIS SCHEMA:
                 pending_request: WorkflowEvent | None = None
 
                 async for event in response_stream:
+                    # Log raw event for debugging
+                    logger.info(f"[WORKFLOW] Raw event: type={event.type}, executor={getattr(event, 'executor_id', None)}, data={type(event.data).__name__ if hasattr(event, 'data') and event.data else 'None'}")
                     # Stream events to WebSocket if available
                     await self._process_workflow_event(event)
 
@@ -701,19 +710,31 @@ DO NOT OUTPUT ANYTHING OTHER THAN JSON, AND DO NOT DEVIATE FROM THIS SCHEMA:
         - 'data': streaming tokens from participant agents
         - 'executor_completed': complete agent response
         - 'output': final workflow output
+        
+        RC1 actual event types (observed):
+        - 'started': workflow started
+        - 'status': status update
+        - 'superstep_started' / 'superstep_completed': superstep boundaries
+        - 'executor_invoked': agent starts working (executor_id = agent name, data = AgentExecutorRequest)
+        - 'executor_completed': agent finished (executor_id = agent name, data = list of messages or None)
+        - 'group_chat': response received (data = GroupChatResponseReceivedEvent with .response)
+        - 'magentic_orchestrator': orchestrator plan/progress events
+        - 'output': final answer (data = list of messages)
         """
         if not self._ws_manager:
-            # Just log if no WebSocket manager
             if self._workflow_event_logging_enabled:
                 await self._log_workflow_event(event)
             return
 
         try:
+            # Log ALL events for debugging
+            logger.info(f"[STREAMING] Event: type={event.type}, executor_id={event.executor_id}, data_type={type(event.data).__name__ if event.data else 'None'}")
+
             # Handle MagenticOrchestratorEvent (plan, replan, progress ledger)
             if event.type == "magentic_orchestrator" and isinstance(event.data, MagenticOrchestratorEvent):
                 orch_event = event.data
                 message_text = getattr(orch_event.content, "text", "") or str(orch_event.content)
-                kind = orch_event.event_type.value  # e.g. "plan_created", "replanned", "progress_ledger_updated"
+                kind = orch_event.event_type.value
                 await self._ws_manager.broadcast(
                     self.session_id,
                     {
@@ -737,13 +758,13 @@ DO NOT OUTPUT ANYTHING OTHER THAN JSON, AND DO NOT DEVIATE FROM THIS SCHEMA:
                     },
                 )
 
-            # Handle streaming tokens from participant agents (data events)
-            elif event.type == "data" and event.data:
+            # Agent starts working → agent_start
+            elif event.type == "executor_invoked" and event.executor_id:
                 agent_id = event.executor_id
-
-                if self._stream_agent_id != agent_id or not self._stream_line_open:
+                # Skip orchestrator-internal invocations
+                if agent_id != "magentic_orchestrator" and agent_id != "magentic_manager":
+                    logger.info(f"[STREAMING] Agent invoked: {agent_id}")
                     self._stream_agent_id = agent_id
-                    self._stream_line_open = True
                     await self._ws_manager.broadcast(
                         self.session_id,
                         {
@@ -753,39 +774,74 @@ DO NOT OUTPUT ANYTHING OTHER THAN JSON, AND DO NOT DEVIATE FROM THIS SCHEMA:
                         },
                     )
 
-                # Stream text tokens
-                text = getattr(event.data, "text", "") or ""
-                if text:
+            # Group chat response received — no text in this event, just a signal
+            elif event.type == "group_chat" and event.data:
+                participant = getattr(event.data, "participant_name", None) or ""
+                logger.info(f"[STREAMING] group_chat signal: participant={participant}")
+
+            # Agent or orchestrator completed
+            elif event.type == "executor_completed" and event.executor_id:
+                agent_id = event.executor_id
+
+                if agent_id == "magentic_orchestrator" or agent_id == "magentic_manager":
+                    # Orchestrator completed — extract per-agent responses from data list
+                    if event.data and isinstance(event.data, list):
+                        per_agent_texts: Dict[str, List[str]] = {}
+                        for item in event.data:
+                            item_agent = getattr(item, "author_name", None) or getattr(item, "agent_id", None) or ""
+                            if item_agent in ("magentic_orchestrator", "magentic_manager", ""):
+                                continue
+                            text_part = self._extract_agent_response_update_text(item)
+                            if text_part:
+                                per_agent_texts.setdefault(item_agent, []).append(text_part)
+
+                        for a_id, parts in per_agent_texts.items():
+                            full_text = "".join(parts)
+                            if full_text.strip():
+                                logger.info(f"[STREAMING] Orchestrator extracted result for {a_id}: {full_text[:100]}...")
+                                await self._ws_manager.broadcast(
+                                    self.session_id,
+                                    {
+                                        "type": "agent_result",
+                                        "agent_id": a_id,
+                                        "content": full_text,
+                                    },
+                                )
+                else:
+                    # Individual agent completed
+                    message_text = ""
+                    if event.data:
+                        if isinstance(event.data, list):
+                            parts = []
+                            for item in event.data:
+                                t = self._extract_agent_response_update_text(item)
+                                if t:
+                                    parts.append(t)
+                            message_text = "".join(parts)
+                        else:
+                            message_text = self._extract_agent_response_update_text(event.data) or ""
+
+                    self._last_agent_message = message_text
+                    logger.info(f"[STREAMING] Agent completed: {agent_id}, has_data={bool(message_text)}, len={len(message_text)}")
                     await self._ws_manager.broadcast(
                         self.session_id,
                         {
-                            "type": "agent_token",
+                            "type": "agent_message",
                             "agent_id": agent_id,
-                            "content": text,
+                            "role": "assistant",
+                            "content": message_text,
                         },
                     )
-            
-            # Handle complete agent response (executor_completed events)
-            elif event.type == "executor_completed" and event.data:
-                if self._stream_line_open:
-                    self._stream_line_open = False
-                
-                agent_id = event.executor_id
-                message_text = getattr(event.data, "text", "") or ""
-                role = getattr(event.data, "role", None)
-                
-                # Store last agent message for deduplication with final result
-                self._last_agent_message = message_text
-                
-                await self._ws_manager.broadcast(
-                    self.session_id,
-                    {
-                        "type": "agent_message",
-                        "agent_id": agent_id,
-                        "role": role.value if role else "assistant",
-                        "content": message_text,
-                    },
-                )
+                    # Also send agent_result so it appears in chat
+                    if message_text.strip():
+                        await self._ws_manager.broadcast(
+                            self.session_id,
+                            {
+                                "type": "agent_result",
+                                "agent_id": agent_id,
+                                "content": message_text,
+                            },
+                        )
             
             # Handle final workflow output
             elif event.type == "output":
@@ -804,7 +860,6 @@ DO NOT OUTPUT ANYTHING OTHER THAN JSON, AND DO NOT DEVIATE FROM THIS SCHEMA:
                 else:
                     logger.info("[STREAMING] Skipping duplicate final_result (same as last agent_message)")
                 
-                # Reset for next request
                 self._last_agent_message = None
 
         except Exception as exc:
@@ -826,12 +881,22 @@ DO NOT OUTPUT ANYTHING OTHER THAN JSON, AND DO NOT DEVIATE FROM THIS SCHEMA:
         if isinstance(data, list):
             texts = []
             for item in data:
-                if hasattr(item, "text") and getattr(item, "text"):
+                # Try contents first (AgentResponseUpdate)
+                contents = getattr(item, "contents", None)
+                if contents and isinstance(contents, list):
+                    for c in contents:
+                        if isinstance(c, str) and c:
+                            texts.append(c)
+                        elif hasattr(c, "text") and getattr(c, "text"):
+                            texts.append(str(getattr(c, "text")))
+                        elif hasattr(c, "content") and getattr(c, "content"):
+                            texts.append(str(getattr(c, "content")))
+                elif hasattr(item, "text") and getattr(item, "text"):
                     texts.append(str(getattr(item, "text")))
                 elif isinstance(item, str):
                     texts.append(item)
             if texts:
-                return "\n".join(texts)
+                return "".join(texts)
             # Fallback: stringify the list
             return str(data)
         
@@ -852,6 +917,46 @@ DO NOT OUTPUT ANYTHING OTHER THAN JSON, AND DO NOT DEVIATE FROM THIS SCHEMA:
         
         # Fallback: convert to string
         return str(data)
+
+    @staticmethod
+    def _extract_agent_response_update_text(item: Any) -> str:
+        """Extract text from an AgentResponseUpdate or similar object.
+        
+        AgentResponseUpdate has a `contents` attribute (list of content parts),
+        each content part may have `.text` or `.content` or be a string itself.
+        """
+        # Try .contents first (AgentResponseUpdate)
+        contents = getattr(item, "contents", None)
+        if contents:
+            if isinstance(contents, list):
+                parts = []
+                for c in contents:
+                    if isinstance(c, str):
+                        parts.append(c)
+                    elif hasattr(c, "text"):
+                        t = getattr(c, "text", "")
+                        if t:
+                            parts.append(str(t))
+                    elif hasattr(c, "content"):
+                        t = getattr(c, "content", "")
+                        if t:
+                            parts.append(str(t))
+                    else:
+                        s = str(c)
+                        if s and s != "None":
+                            parts.append(s)
+                return "".join(parts)
+            elif isinstance(contents, str):
+                return contents
+        
+        # Fallback to .text or .content
+        if hasattr(item, "text"):
+            return str(getattr(item, "text") or "")
+        if hasattr(item, "content"):
+            return str(getattr(item, "content") or "")
+        if isinstance(item, str):
+            return item
+        return ""
 
     async def _log_workflow_event(self, event: WorkflowEvent) -> None:
         if event.type == "output":
